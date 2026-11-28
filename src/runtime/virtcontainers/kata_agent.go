@@ -2714,6 +2714,9 @@ func (k *kataAgent) sendReq(spanCtx context.Context, request interface{}) (inter
 
 // readStdout and readStderr are special that we cannot differentiate them with the request types...
 func (k *kataAgent) readProcessStdout(ctx context.Context, c *Container, processID string, data []byte) (int, error) {
+	if err := k.migrationWaitStream(ctx); err != nil {
+		return 0, err
+	}
 	if err := k.connect(ctx); err != nil {
 		return 0, err
 	}
@@ -2726,6 +2729,9 @@ func (k *kataAgent) readProcessStdout(ctx context.Context, c *Container, process
 
 // readStdout and readStderr are special that we cannot differentiate them with the request types...
 func (k *kataAgent) readProcessStderr(ctx context.Context, c *Container, processID string, data []byte) (int, error) {
+	if err := k.migrationWaitStream(ctx); err != nil {
+		return 0, err
+	}
 	if err := k.connect(ctx); err != nil {
 		return 0, err
 	}
@@ -2739,10 +2745,14 @@ func (k *kataAgent) readProcessStderr(ctx context.Context, c *Container, process
 type readFn func(context.Context, *grpc.ReadStreamRequest) (*grpc.ReadStreamResponse, error)
 
 func (k *kataAgent) readProcessStream(containerID, processID string, data []byte, read readFn) (int, error) {
-	resp, err := read(k.ctx, &grpc.ReadStreamRequest{
+	req := &grpc.ReadStreamRequest{
 		ContainerId: containerID,
 		ExecId:      processID,
-		Len:         uint32(len(data))})
+		Len:         uint32(len(data))}
+	if k.migration != nil {
+		k.migration.translate(req)
+	}
+	resp, err := read(k.ctx, req)
 	if err != nil {
 		return 0, err
 	}

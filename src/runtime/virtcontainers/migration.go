@@ -200,6 +200,17 @@ func (m *migrationReceive) waitReceived(ctx context.Context) error {
 	}
 }
 
+// migrationWaitStream holds a container's stdout/stderr reader until the VM has arrived. The
+// readers connect to the agent directly (not through sendReq), and a container started before
+// the receive (e.g. a restartable init container) would otherwise connect with no agent URL,
+// which marks the agent dead.
+func (k *kataAgent) migrationWaitStream(ctx context.Context) error {
+	if k.migration == nil {
+		return nil
+	}
+	return k.migration.waitReceived(ctx)
+}
+
 // completeReceive receives the VM once all containers exist, then brings this pod's network and
 // the migrated agent into use.
 func (s *Sandbox) completeReceive(ctx context.Context) (err error) {
@@ -218,10 +229,13 @@ func (s *Sandbox) completeReceive(ctx context.Context) (err error) {
 	if !ok {
 		return fmt.Errorf("migration receive needs the kata agent")
 	}
-	m.finish(nil) // let agent requests through
+	// Set the agent URL before releasing held requests: a container started before the receive
+	// (e.g. a restartable init container) has WaitProcess/OOM requests waiting, and connecting
+	// without a URL fails and marks the agent dead for good.
 	if err = k.setAgentURL(); err != nil {
 		return err
 	}
+	m.finish(nil) // let agent requests through
 	if err = k.check(ctx); err != nil {
 		return err
 	}
