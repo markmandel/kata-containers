@@ -22,6 +22,8 @@ type SendMigrationData struct {
 	Local *bool `json:"local,omitempty"`
 	// Keep the source VM alive in a paused state after migration completes. This is only supported when memory_mode is \"MemFDs\" or the deprecated local property is true.
 	PreserveSource *bool `json:"preserve_source,omitempty"`
+	// Keep the source VM's vhost-user backends that support the DEVICE_STATE protocol feature connected until the migration completes, so the source VM can resume with them if the migration fails. Use it when the destination brings its own backends. This is not supported when memory_mode is \"MemFDs\".
+	KeepVhostUserBackends *bool `json:"keep_vhost_user_backends,omitempty"`
 	// The maximum downtime the migration aims for, in milliseconds. Defaults to 300ms.
 	DowntimeMs *int64 `json:"downtime_ms,omitempty"`
 	// The timeout for the migration (maximum total duration), in seconds. Defaults to 3600s (one hour).
@@ -45,6 +47,8 @@ func NewSendMigrationData(destinationUrl string) *SendMigrationData {
 	this.Local = &local
 	var preserveSource bool = false
 	this.PreserveSource = &preserveSource
+	var keepVhostUserBackends bool = false
+	this.KeepVhostUserBackends = &keepVhostUserBackends
 	var downtimeMs int64 = 300
 	this.DowntimeMs = &downtimeMs
 	var timeoutS int64 = 3600
@@ -67,6 +71,8 @@ func NewSendMigrationDataWithDefaults() *SendMigrationData {
 	this.Local = &local
 	var preserveSource bool = false
 	this.PreserveSource = &preserveSource
+	var keepVhostUserBackends bool = false
+	this.KeepVhostUserBackends = &keepVhostUserBackends
 	var downtimeMs int64 = 300
 	this.DowntimeMs = &downtimeMs
 	var timeoutS int64 = 3600
@@ -169,6 +175,38 @@ func (o *SendMigrationData) HasPreserveSource() bool {
 // SetPreserveSource gets a reference to the given bool and assigns it to the PreserveSource field.
 func (o *SendMigrationData) SetPreserveSource(v bool) {
 	o.PreserveSource = &v
+}
+
+// GetKeepVhostUserBackends returns the KeepVhostUserBackends field value if set, zero value otherwise.
+func (o *SendMigrationData) GetKeepVhostUserBackends() bool {
+	if o == nil || o.KeepVhostUserBackends == nil {
+		var ret bool
+		return ret
+	}
+	return *o.KeepVhostUserBackends
+}
+
+// GetKeepVhostUserBackendsOk returns a tuple with the KeepVhostUserBackends field value if set, nil otherwise
+// and a boolean to check if the value has been set.
+func (o *SendMigrationData) GetKeepVhostUserBackendsOk() (*bool, bool) {
+	if o == nil || o.KeepVhostUserBackends == nil {
+		return nil, false
+	}
+	return o.KeepVhostUserBackends, true
+}
+
+// HasKeepVhostUserBackends returns a boolean if a field has been set.
+func (o *SendMigrationData) HasKeepVhostUserBackends() bool {
+	if o != nil && o.KeepVhostUserBackends != nil {
+		return true
+	}
+
+	return false
+}
+
+// SetKeepVhostUserBackends gets a reference to the given bool and assigns it to the KeepVhostUserBackends field.
+func (o *SendMigrationData) SetKeepVhostUserBackends(v bool) {
+	o.KeepVhostUserBackends = &v
 }
 
 // GetDowntimeMs returns the DowntimeMs field value if set, zero value otherwise.
@@ -373,6 +411,9 @@ func (o SendMigrationData) MarshalJSON() ([]byte, error) {
 	}
 	if o.PreserveSource != nil {
 		toSerialize["preserve_source"] = o.PreserveSource
+	}
+	if o.KeepVhostUserBackends != nil {
+		toSerialize["keep_vhost_user_backends"] = o.KeepVhostUserBackends
 	}
 	if o.DowntimeMs != nil {
 		toSerialize["downtime_ms"] = o.DowntimeMs

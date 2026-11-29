@@ -2956,6 +2956,7 @@ components:
       example:
         timeout_s: 1
         tls_dir: tls_dir
+        keep_vhost_user_backends: false
         destination_url: destination_url
         downtime_ms: 1
         preserve_source: false
@@ -2974,6 +2975,11 @@ components:
           default: false
           description: |
             Keep the source VM alive in a paused state after migration completes. This is only supported when memory_mode is "MemFDs" or the deprecated local property is true.
+          type: boolean
+        keep_vhost_user_backends:
+          default: false
+          description: |
+            Keep the source VM's vhost-user backends that support the DEVICE_STATE protocol feature connected until the migration completes, so the source VM can resume with them if the migration fails. Use it when the destination brings its own backends. This is not supported when memory_mode is "MemFDs".
           type: boolean
         downtime_ms:
           default: 300

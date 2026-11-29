@@ -1795,6 +1795,15 @@ components:
             Keep the source VM alive in a paused state after migration
             completes. This is only supported when memory_mode is "MemFDs" or
             the deprecated local property is true.
+        keep_vhost_user_backends:
+          type: boolean
+          default: false
+          description: >
+            Keep the source VM's vhost-user backends that support the
+            DEVICE_STATE protocol feature connected until the migration
+            completes, so the source VM can resume with them if the migration
+            fails. Use it when the destination brings its own backends. This is
+            not supported when memory_mode is "MemFDs".
         downtime_ms:
           type: integer
           format: int64
