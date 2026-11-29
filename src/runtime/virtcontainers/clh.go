@@ -397,7 +397,7 @@ func (clh *cloudHypervisor) createVirtiofsDaemon(sharedPath string) (VirtiofsDae
 		path:       clh.config.VirtioFSDaemon,
 		sourcePath: sharedPath,
 		socketPath: virtiofsdSocketPath,
-		extraArgs:  clh.config.VirtioFSExtraArgs,
+		extraArgs:  clh.migration.virtiofsdArgs(clh.config.VirtioFSExtraArgs),
 		cache:      clh.config.VirtioFSCache,
 	}, nil
 }

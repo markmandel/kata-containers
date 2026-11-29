@@ -200,6 +200,20 @@ func (m *migrationReceive) waitReceived(ctx context.Context) error {
 	}
 }
 
+// virtiofsdArgs returns virtiofsd's extra arguments for this sandbox. A receiving virtiofsd
+// re-opens every inode the guest holds by its path on the source, and some can't exist here:
+// kubelet's atomic-writer volumes (service-account tokens, secrets, configmaps, downward API)
+// keep files in a per-pod ..<timestamp> dir behind the ..data symlink, so the source pod's
+// timestamp dir is missing on this node. Let those inodes fail for the guest instead of
+// aborting the migration; the guest re-resolves ..data on its next lookup and finds this pod's
+// files. Safe on a nil receiver (not in receive mode).
+func (m *migrationReceive) virtiofsdArgs(extra []string) []string {
+	if m == nil {
+		return extra
+	}
+	return append(append([]string{}, extra...), "--migration-on-error=guest-error")
+}
+
 // migrationWaitStream holds a container's stdout/stderr reader until the VM has arrived. The
 // readers connect to the agent directly (not through sendReq), and a container started before
 // the receive (e.g. a restartable init container) would otherwise connect with no agent URL,
