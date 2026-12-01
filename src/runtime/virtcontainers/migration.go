@@ -65,6 +65,8 @@ type migrationReceive struct {
 	err   error
 }
 
+var errMigrationNotReceived = errors.New("the sandbox VM has not been received yet")
+
 func migrationLogger() *logrus.Entry {
 	return virtLog.WithField("subsystem", "migration")
 }

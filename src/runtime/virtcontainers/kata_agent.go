@@ -2651,6 +2651,12 @@ func (k *kataAgent) sendReq(spanCtx context.Context, request interface{}) (inter
 		if _, isCheck := request.(*grpc.CheckRequest); isCheck && !k.migration.received() {
 			return nil, nil
 		}
+		// The shim asks for stats while holding its service lock, which creating a container
+		// also needs. Holding them would block the last container's create, which the receive
+		// waits for: fail them until the VM is here.
+		if _, isStats := request.(*grpc.StatsContainerRequest); isStats && !k.migration.received() {
+			return nil, errMigrationNotReceived
+		}
 		// A kill/remove before the VM arrived means the placeholder is being torn down (the
 		// shim kills containers before Sandbox.Stop): give up on the receive.
 		if isTeardownRequest(request) && !k.migration.received() {
