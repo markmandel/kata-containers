@@ -186,11 +186,8 @@ func (clh *cloudHypervisor) sendMigration(ctx context.Context, dest string, time
 	if !ok {
 		return fmt.Errorf("unexpected cloud-hypervisor client type %T", clh.client())
 	}
-	// The destination sandbox has its own virtiofsd: keep ours connected, so a failed migration
-	// resumes with it (CH otherwise disconnects it at the snapshot, and virtiofsd exits).
-	data := chclient.NewSendMigrationData("unix:" + relay)
-	data.SetKeepVhostUserBackends(true)
-	if _, err := api.ApiInternal.VmSendMigrationPut(ctx).SendMigrationData(*data).Execute(); err != nil {
+	if _, err := api.ApiInternal.VmSendMigrationPut(ctx).
+		SendMigrationData(*chclient.NewSendMigrationData("unix:" + relay)).Execute(); err != nil {
 		return openAPIClientError(err)
 	}
 
