@@ -293,6 +293,7 @@ func (s *CloudHypervisorState) reset() {
 type cloudHypervisor struct {
 	migration       *migrationReceive // non-nil in live-migration receive mode
 	migrationOut    *migrationSend    // live-migration send state
+	virtiofsdQuit   chan struct{}     // closed when the current virtiofsd exits
 	console         console.Console
 	virtiofsDaemon  VirtiofsDaemon
 	APIClient       clhClient
@@ -418,8 +419,11 @@ func (clh *cloudHypervisor) setupVirtiofsDaemon(ctx context.Context) error {
 		return errors.New("Missing virtiofsDaemon configuration")
 	}
 
+	quit := make(chan struct{})
 	pid, err := clh.virtiofsDaemon.Start(ctx, func() {
-		// virtiofsd exits when the VM it served is live-migrated away; that's not a failure.
+		close(quit)
+		// virtiofsd exits when CH disconnects it during a live migration; that's not a
+		// failure. If the migration fails, restartVirtiofsDaemon starts a new one.
 		if clh.migrationOut.active() {
 			clh.Logger().Info("virtiofsd exited during/after live migration; not stopping the VM")
 			return
@@ -430,6 +434,7 @@ func (clh *cloudHypervisor) setupVirtiofsDaemon(ctx context.Context) error {
 		return err
 	}
 	clh.state.VirtiofsDaemonPid = pid
+	clh.virtiofsdQuit = quit
 
 	return nil
 }

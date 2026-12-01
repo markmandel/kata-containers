@@ -9,7 +9,8 @@
 // migration.go) and waits for the outcome from CH's event log. Once the VM has left, the shim must
 // not treat it as a crash: the VM and its containers keep running on the destination. So while
 // sending and afterwards, hypervisor/agent health checks report healthy and a virtiofsd exit
-// doesn't stop the sandbox. After a successful send, container waits stay blocked (kubelet keeps
+// doesn't stop the sandbox. After a failed send, the shim starts a new virtiofsd for the resumed
+// VM (see restartVirtiofsDaemon). After a successful send, container waits stay blocked (kubelet keeps
 // seeing the containers running, so it doesn't restart them here) until the pod is deleted, and
 // teardown requests succeed without an agent.
 
@@ -151,13 +152,53 @@ func (s *Sandbox) MigrateOut(ctx context.Context, dest string, timeout time.Dura
 
 	migrationLogger().WithField("dest", dest).Info("sending migration")
 	if err := clh.sendMigration(ctx, dest, timeout); err != nil {
-		m.set(sendIdle)
 		migrationLogger().WithError(err).Warn("migration failed; VM stays here")
+		rerr := clh.restartVirtiofsDaemon(ctx)
+		m.set(sendIdle)
+		if rerr != nil {
+			// Without a backend the guest hangs on its filesystem: stop it, as when virtiofsd quits.
+			migrationLogger().WithError(rerr).Error("restarting virtiofsd after a failed migration; stopping the VM")
+			clh.StopVM(ctx, false)
+		}
 		return err
 	}
 	m.set(sendMigrated)
 	migrationLogger().Info("migration sent; VM now runs on the destination")
 	return nil
+}
+
+// virtiofsdExitWait bounds how long a failed send waits for virtiofsd to exit. CH disconnects it
+// at the snapshot, before the destination restores the state and can fail, and virtiofsd exits
+// within milliseconds of that.
+var virtiofsdExitWait = time.Second
+
+// restartVirtiofsDaemon starts a new virtiofsd after a failed send. CH disconnects vhost-user
+// backends at the snapshot so the destination can connect to its own, and virtiofsd exits. On a
+// failure CH resumes the VM here, reconnects to the same socket, and loads the backend state it
+// saved (cloud-hypervisor#9522), so the guest keeps its FUSE session. A send that failed before
+// the snapshot leaves virtiofsd running, with nothing to do.
+func (clh *cloudHypervisor) restartVirtiofsDaemon(ctx context.Context) error {
+	if clh.virtiofsdQuit == nil {
+		return nil // no shared filesystem
+	}
+	select {
+	case <-clh.virtiofsdQuit:
+	case <-time.After(virtiofsdExitWait):
+		return nil
+	}
+	if _, ok := clh.virtiofsDaemon.(*virtiofsd); !ok {
+		return fmt.Errorf("restarting %T is not supported", clh.virtiofsDaemon)
+	}
+	// The old virtiofsd was handed a listening fd for this path and left the socket file behind.
+	sock, err := clh.virtioFsSocketPath(clh.id)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(sock); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	migrationLogger().Info("restarting virtiofsd for the resumed VM")
+	return clh.setupVirtiofsDaemon(ctx)
 }
 
 // sendMigration starts vm.send-migration to a UNIX socket that the shim relays to dest over TCP
