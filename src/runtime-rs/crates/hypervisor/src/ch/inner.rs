@@ -64,6 +64,12 @@ pub struct CloudHypervisorInner {
     pub(crate) guest_memory_block_size_mb: u32,
 
     pub(crate) exit_notify: Option<mpsc::Sender<i32>>,
+
+    /// Experimental live migration: launch CH without booting a guest; the VM is received later.
+    pub(crate) migration_receive: bool,
+    /// The NICs (with their tap FDs) and shared-fs devices kept for the receive.
+    pub(crate) receive_net: Vec<ch_config::NetConfig>,
+    pub(crate) receive_fs_sockets: Vec<String>,
 }
 
 const CH_DEFAULT_TIMEOUT_SECS: u32 = 10;
@@ -105,6 +111,10 @@ impl CloudHypervisorInner {
             guest_memory_block_size_mb: 0,
 
             exit_notify,
+
+            migration_receive: false,
+            receive_net: vec![],
+            receive_fs_sockets: vec![],
         }
     }
 

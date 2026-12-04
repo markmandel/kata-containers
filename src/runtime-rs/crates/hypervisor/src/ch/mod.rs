@@ -26,6 +26,7 @@ macro_rules! sl {
 mod inner;
 mod inner_device;
 mod inner_hypervisor;
+mod inner_migration;
 mod utils;
 
 use inner::CloudHypervisorInner;
@@ -104,6 +105,23 @@ impl Hypervisor for CloudHypervisor {
     async fn save_vm(&self) -> Result<()> {
         let inner = self.inner.write().await;
         inner.save_vm().await
+    }
+
+    async fn set_migration_receive(&self) -> Result<()> {
+        let mut inner = self.inner.write().await;
+        inner.migration_receive = true;
+        Ok(())
+    }
+
+    async fn receive_migration(&self, url: &str, source_id: &str) -> Result<()> {
+        let mut inner = self.inner.write().await;
+        inner.receive_migration(url, source_id).await
+    }
+
+    async fn send_migration(&self, dest: &str, timeout: std::time::Duration) -> Result<()> {
+        // A read lock: the send takes a while, and other calls (health checks) must get through.
+        let inner = self.inner.read().await;
+        inner.send_migration(dest, timeout).await
     }
 
     async fn add_device(&self, device: DeviceType) -> Result<DeviceType> {

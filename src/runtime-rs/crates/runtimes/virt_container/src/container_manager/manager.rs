@@ -9,6 +9,7 @@ use async_trait::async_trait;
 
 use std::{collections::HashMap, sync::Arc};
 
+use agent::migration::Migration;
 use agent::Agent;
 use common::{
     error::Error,
@@ -45,6 +46,7 @@ pub struct VirtContainerManager {
     vmm_master_tid: OnceCell<u32>,
     oom_notifier: Arc<CrioOomNotifier>,
     sandbox_annotations: HashMap<String, String>,
+    migration: Arc<Migration>,
 }
 
 impl std::fmt::Debug for VirtContainerManager {
@@ -72,6 +74,7 @@ impl VirtContainerManager {
         resource_manager: Arc<ResourceManager>,
         oom_notifier: Arc<CrioOomNotifier>,
         sandbox_annotations: HashMap<String, String>,
+        migration: Arc<Migration>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
@@ -83,6 +86,7 @@ impl VirtContainerManager {
             vmm_master_tid: OnceCell::new(),
             oom_notifier,
             sandbox_annotations,
+            migration,
         }
     }
 
@@ -110,6 +114,11 @@ impl ContainerManager for VirtContainerManager {
         )
         .await
         .context("new container")?;
+        // Live-migration receive: share the container's files under the source container's ID.
+        if let Some(recv) = &self.migration.receive {
+            let annotations = spec.annotations().clone().unwrap_or_default();
+            container.share_id = recv.source_id(&config.container_id, &annotations);
+        }
 
         // CreateContainer Hooks:
         // * should be run in vmm namespace (hook path in runtime namespace)

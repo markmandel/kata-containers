@@ -15,7 +15,7 @@ use protocols::{agent_ttrpc_async as agent_ttrpc, health_ttrpc_async as health_t
 use tokio::sync::RwLock;
 use ttrpc::asynchronous::Client;
 
-use crate::{log_forwarder::LogForwarder, sock};
+use crate::{log_forwarder::LogForwarder, migration::Migration, sock};
 
 // https://github.com/firecracker-microvm/firecracker/blob/master/docs/vsock.md
 #[derive(Debug, Default)]
@@ -56,6 +56,8 @@ unsafe impl Sync for KataAgent {}
 #[derive(Debug)]
 pub struct KataAgent {
     pub(crate) inner: Arc<RwLock<KataAgentInner>>,
+    /// Experimental live-migration state (see crate::migration).
+    pub(crate) migration: Option<Arc<Migration>>,
 }
 
 impl KataAgent {
@@ -68,7 +70,14 @@ impl KataAgent {
                 config,
                 log_forwarder: LogForwarder::new(),
             })),
+            migration: None,
         }
+    }
+
+    /// Routes this agent's requests through the sandbox's live-migration state.
+    pub fn with_migration(mut self, migration: Arc<Migration>) -> Self {
+        self.migration = Some(migration);
+        self
     }
 
     pub async fn get_health_client(&self) -> Option<(health_ttrpc::HealthClient, i64, RawFd)> {

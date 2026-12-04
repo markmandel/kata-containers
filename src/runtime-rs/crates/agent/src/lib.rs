@@ -10,6 +10,7 @@ extern crate slog;
 logging::logger_with_subsystem!(sl, "agent");
 
 pub mod kata;
+pub mod migration;
 mod log_forwarder;
 mod sock;
 pub mod types;

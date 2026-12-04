@@ -438,14 +438,12 @@ impl ShareFsVolume {
         agent: Arc<dyn Agent>,
         volume_manager: Arc<VolumeManager>,
     ) -> Result<Self> {
-        // The file_name is in the format of "sandbox-{uuid}-{file_name}"
+        // The file_name is in the format of "sandbox-{hash}-{destination name}". It's
+        // deterministic, from the container and where the volume is mounted, so a live-migration
+        // destination shares the volume under the name the migrated guest uses (the source path
+        // is per pod, e.g. kubelet's kube-api-access-<random>).
         let source_path = get_mount_path(m.source());
-        let file_name = Path::new(&source_path)
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap();
-        let file_name = generate_mount_path("sandbox", file_name);
+        let file_name = generate_volume_share_name(cid, m.destination());
 
         let mut volume = Self {
             share_fs: share_fs.as_ref().map(Arc::clone),
@@ -982,6 +980,21 @@ pub fn generate_mount_path(id: &str, file_name: &str) -> String {
     uid = String::from(uid_vec[0]);
 
     format!("{nid}-{uid}-{file_name}")
+}
+
+/// A share name for a volume, the same for the same container and mount destination.
+fn generate_volume_share_name(cid: &str, destination: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(cid.as_bytes());
+    hasher.update([0]);
+    hasher.update(destination.as_os_str().as_encoded_bytes());
+    let hash = hex::encode(&hasher.finalize()[..4]);
+    let base = destination
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "root".to_string());
+    format!("sandbox-{hash}-{base}")
 }
 
 /// This function is used to check whether a given volume is a watchable volume.

@@ -456,6 +456,17 @@ impl ResourceManagerInner {
         Ok(())
     }
 
+    pub async fn restart_share_fs_daemon(&self, exit_wait: std::time::Duration) -> Result<()> {
+        match self.share_fs.as_ref() {
+            Some(share_fs) => {
+                share_fs
+                    .restart_daemon(self.hypervisor.as_ref(), exit_wait)
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
     pub async fn setup_after_start_vm(&mut self) -> Result<()> {
         self.cgroups_resource
             .setup_after_start_vm(self.hypervisor.as_ref())

@@ -255,6 +255,29 @@ impl ShareFs for ShareVirtioFsStandalone {
         self.share_fs_mount.clone()
     }
 
+    async fn restart_daemon(&self, h: &dyn Hypervisor, exit_wait: Duration) -> Result<()> {
+        {
+            let mut inner = self.inner.write().await;
+            let Some(watcher) = inner.watcher.as_mut() else {
+                return Ok(());
+            };
+            if timeout(exit_wait, watcher).await.is_err() {
+                return Ok(()); // still running: the send failed before the snapshot
+            }
+            inner.stop_tx = None;
+            inner.watcher = None;
+        }
+        // virtiofsd leaves its socket behind.
+        let sock_path = generate_sock_path(&h.get_jailer_root().await?);
+        if let Err(e) = std::fs::remove_file(&sock_path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e).context("remove the stale virtiofsd socket");
+            }
+        }
+        info!(sl!(), "restarting virtiofsd for the resumed VM");
+        self.setup_virtiofsd(h).await
+    }
+
     async fn setup_device_before_start_vm(
         &self,
         h: &dyn Hypervisor,

@@ -779,6 +779,12 @@ impl RuntimeHandlerManager {
             }
             let shim_pid = created.context("create container")?;
             saved.context("save the sandbox state")?;
+            // Live-migration receive: the last container's create receives the VM.
+            instance
+                .sandbox
+                .container_created()
+                .await
+                .context("live-migration receive")?;
 
             let container_manager = instance.container_manager.clone();
             let process_id =

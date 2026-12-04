@@ -187,6 +187,28 @@ pub trait Hypervisor: std::fmt::Debug + Send + Sync {
     async fn guest_memory_block_size(&self) -> u32;
     async fn get_passfd_listener_addr(&self) -> Result<(String, u32)>;
 
+    /// Experimental live migration: launch the VMM without booting a guest; the VM is received
+    /// later with receive_migration.
+    async fn set_migration_receive(&self) -> Result<()> {
+        Err(anyhow::anyhow!(
+            "live migration is not supported for this hypervisor"
+        ))
+    }
+
+    /// Experimental live migration: receive the VM of source sandbox `source_id` at `url`.
+    async fn receive_migration(&self, _url: &str, _source_id: &str) -> Result<()> {
+        Err(anyhow::anyhow!(
+            "live migration is not supported for this hypervisor"
+        ))
+    }
+
+    /// Experimental live migration: send the VM to `dest` (host:port) and wait for the outcome.
+    async fn send_migration(&self, _dest: &str, _timeout: std::time::Duration) -> Result<()> {
+        Err(anyhow::anyhow!(
+            "live migration is not supported for this hypervisor"
+        ))
+    }
+
     async fn set_rootless_user(&self, _user: RootlessUser) -> Result<()> {
         Err(anyhow::anyhow!(
             "updating the rootless user is not supported for this hypervisor"

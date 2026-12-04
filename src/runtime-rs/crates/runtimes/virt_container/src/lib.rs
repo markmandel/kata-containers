@@ -26,6 +26,7 @@ pub mod vmm_process;
 use std::path::Path;
 use std::sync::Arc;
 
+use agent::migration::{Migration, MigrationReceive};
 use agent::{kata::KataAgent, Agent, AGENT_KATA};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
@@ -165,6 +166,16 @@ impl RuntimeHandler for VirtContainer {
             None
         };
 
+        // Experimental live migration: receive mode comes from the pod's annotations.
+        let migration = Arc::new(Migration {
+            receive: MigrationReceive::from_annotations(&sandbox_config.annotations, sid)
+                .context("live-migration annotations")?,
+            ..Default::default()
+        });
+        if migration.receive.is_some() && template_path.is_some() {
+            return Err(anyhow!("a live-migration receive can't boot from a VM template"));
+        }
+
         let (hypervisor, agent) = if let Some(path) = template_path {
             build_vm_from_template(&config, &path)
                 .await
@@ -172,9 +183,16 @@ impl RuntimeHandler for VirtContainer {
         } else {
             (
                 new_hypervisor(&config).await.context("new hypervisor")?,
-                new_agent(&config).context("new agent")? as Arc<dyn agent::Agent>,
+                Arc::new(new_agent(&config).context("new agent")?.with_migration(migration.clone()))
+                    as Arc<dyn agent::Agent>,
             )
         };
+        if migration.receive.is_some() {
+            hypervisor
+                .set_migration_receive()
+                .await
+                .context("live-migration receive")?;
+        }
 
         let resource_manager = Arc::new(
             ResourceManager::new(
@@ -201,7 +219,8 @@ impl RuntimeHandler for VirtContainer {
             factory,
         )
         .await
-        .context("new virt sandbox")?;
+        .context("new virt sandbox")?
+        .with_migration(migration.clone());
         // The rootless VMM user, the created netns and the cgroups exist from
         // here on, and only the state tells recovery about them.
         sandbox
@@ -216,6 +235,7 @@ impl RuntimeHandler for VirtContainer {
             resource_manager,
             sandbox.oom_notifier(),
             sandbox_annotations,
+            migration,
         );
         Ok(RuntimeInstance {
             sandbox: Arc::new(sandbox),
@@ -248,7 +268,7 @@ async fn build_vm_from_template(
     let hypervisor = new_hypervisor(&toml_config)
         .await
         .context("new hypervisor")?;
-    let agent = new_agent(&toml_config).context("new agent")? as Arc<dyn agent::Agent>;
+    let agent = Arc::new(new_agent(&toml_config).context("new agent")?) as Arc<dyn agent::Agent>;
 
     Ok((hypervisor, agent))
 }
@@ -328,7 +348,7 @@ async fn new_hypervisor(toml_config: &TomlConfig) -> Result<Arc<dyn Hypervisor>>
     }
 }
 
-fn new_agent(toml_config: &TomlConfig) -> Result<Arc<KataAgent>> {
+fn new_agent(toml_config: &TomlConfig) -> Result<KataAgent> {
     let agent_name = &toml_config.runtime.agent_name;
     let agent_config = toml_config
         .agent
@@ -337,8 +357,7 @@ fn new_agent(toml_config: &TomlConfig) -> Result<Arc<KataAgent>> {
         .context("get agent")?;
     match agent_name.as_str() {
         AGENT_KATA => {
-            let agent = KataAgent::new(agent_config.clone());
-            Ok(Arc::new(agent))
+            Ok(KataAgent::new(agent_config.clone()))
         }
         _ => Err(anyhow!("Unsupported agent {}", agent_name)),
     }

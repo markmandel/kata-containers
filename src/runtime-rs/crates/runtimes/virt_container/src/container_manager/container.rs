@@ -52,6 +52,9 @@ pub struct Container {
     resource_manager: Arc<ResourceManager>,
     logger: slog::Logger,
     pub(crate) passfd_listener_addr: Option<(String, u32)>,
+    /// The ID that names this container's files in the shared directory: its own, or, when
+    /// receiving a live migration, the source container's, which the migrated guest uses.
+    pub(crate) share_id: String,
 }
 
 fn process_uses_passfd_io(inner: &ContainerInner, process: &ContainerProcess) -> Result<bool> {
@@ -96,6 +99,7 @@ impl Container {
         Ok(Self {
             pid,
             container_id,
+            share_id: config.container_id.clone(),
             config,
             spec,
             inner: Arc::new(RwLock::new(ContainerInner::new(
@@ -154,7 +158,7 @@ impl Container {
         let rootfs = self
             .resource_manager
             .handler_rootfs(
-                &config.container_id,
+                &self.share_id,
                 root,
                 &config.bundle,
                 &config.rootfs_mounts,
@@ -181,7 +185,7 @@ impl Container {
         // handler volumes
         let volumes = self
             .resource_manager
-            .handler_volumes(&config.container_id, &spec)
+            .handler_volumes(&self.share_id, &spec)
             .await
             .context("handler volumes")?;
         let mut oci_mounts = vec![];

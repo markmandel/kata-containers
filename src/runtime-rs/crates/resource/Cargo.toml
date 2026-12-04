@@ -23,6 +23,7 @@ cgroups.workspace = true
 flate2 = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
+sha2 = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

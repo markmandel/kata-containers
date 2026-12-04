@@ -125,6 +125,12 @@ impl ResourceManager {
         inner.network_pending_attach()
     }
 
+    /// Experimental live migration: restart the share fs daemon after a failed send.
+    pub async fn restart_share_fs_daemon(&self, exit_wait: std::time::Duration) -> Result<()> {
+        let inner = self.inner.read().await;
+        inner.restart_share_fs_daemon(exit_wait).await
+    }
+
     #[instrument]
     pub async fn setup_after_start_vm(&self) -> Result<()> {
         let mut inner = self.inner.write().await;

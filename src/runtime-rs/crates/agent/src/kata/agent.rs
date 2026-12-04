@@ -11,7 +11,7 @@ use ttrpc::context as ttrpc_ctx;
 
 use kata_types::config::Agent as AgentConfig;
 
-use crate::{kata::KataAgent, Agent, AgentManager, HealthService};
+use crate::{kata::KataAgent, migration::Gate, Agent, AgentManager, HealthService};
 
 /// millisecond to nanosecond
 const MILLISECOND_TO_NANOSECOND: i64 = 1_000_000;
@@ -61,7 +61,14 @@ macro_rules! impl_health_service {
         #[async_trait]
         impl HealthService for KataAgent {
             $(async fn $name(&self, req: $req) -> Result<$resp> {
-                let r = req.into();
+                let mut r = req.into();
+                if let Some(m) = &self.migration {
+                    match m.gate("check", &mut r).await {
+                        Gate::Forward => {}
+                        Gate::Answer => return Ok(<$resp>::default()),
+                        Gate::Fail(e) => return Err(e),
+                    }
+                }
                 let (client, timeout, _) = self.get_health_client().await.context("get health client")?;
                 let resp = client.$name(new_ttrpc_ctx(timeout * MILLISECOND_TO_NANOSECOND), &r).await?;
                 Ok(resp.into())
@@ -81,7 +88,14 @@ macro_rules! impl_agent {
         impl Agent for KataAgent {
             #[instrument(skip(req))]
             $(async fn $name(&self, req: $req) -> Result<$resp> {
-                let r = req.into();
+                let mut r = req.into();
+                if let Some(m) = &self.migration {
+                    match m.gate(stringify!($name), &mut r).await {
+                        Gate::Forward => {}
+                        Gate::Answer => return Ok(<$resp>::default()),
+                        Gate::Fail(e) => return Err(e),
+                    }
+                }
                 let (client, mut timeout, _) = self.get_agent_client().await.context("get client")?;
 
                 // update new timeout
@@ -89,8 +103,15 @@ macro_rules! impl_agent {
                     timeout = v;
                 }
 
-                let resp = client.$name(new_ttrpc_ctx(timeout * MILLISECOND_TO_NANOSECOND), &r).await?;
-                Ok(resp.into())
+                match client.$name(new_ttrpc_ctx(timeout * MILLISECOND_TO_NANOSECOND), &r).await {
+                    Ok(resp) => Ok(resp.into()),
+                    Err(e) => {
+                        if let Some(m) = &self.migration {
+                            m.after_failure(stringify!($name)).await;
+                        }
+                        Err(e.into())
+                    }
+                }
             })*
         }
     };

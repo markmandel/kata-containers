@@ -7,6 +7,7 @@
 use crate::health_check::HealthCheck;
 use crate::oom::CrioOomNotifier;
 use agent::kata::KataAgent;
+use agent::migration::Migration;
 use agent::types::{KernelModule, SetPolicyRequest};
 use agent::{
     self, Agent, GetGuestDetailsRequest, GetIPTablesRequest, SetIPTablesRequest, VolumeStatsRequest,
@@ -109,6 +110,10 @@ use crate::UNKNOWN_EXIT_STATUS;
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
 
 const STOP_VM_TIMEOUT: Duration = Duration::from_secs(15);
+// Live migration: how long a send may take, and how long a failed send waits for virtiofsd to
+// exit (CH disconnects it at the snapshot, and it exits within milliseconds).
+const MIGRATE_OUT_TIMEOUT: Duration = Duration::from_secs(600);
+const VIRTIOFSD_EXIT_WAIT: Duration = Duration::from_secs(1);
 const LATE_VM_EXIT_TIMEOUT: Duration = Duration::from_secs(90);
 const CLEANUP_RETRY_DELAY: Duration = Duration::from_secs(5);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -230,6 +235,8 @@ pub struct VirtSandbox {
     // sampling the configuration there would launder the reloaded file's
     // current value back into the record the cleanup exists to trust.
     restored_keep_abnormal: Option<bool>,
+    // Experimental live migration (see agent::migration).
+    migration: Arc<Migration>,
 }
 
 #[derive(Default)]
@@ -460,6 +467,7 @@ impl VirtSandbox {
             vmm_exit_confirmed: CancellationToken::new(),
             vmm_process: Arc::new(RwLock::new(None)),
             restored_keep_abnormal: None,
+            migration: Arc::new(Migration::default()),
         })
     }
 
@@ -468,6 +476,116 @@ impl VirtSandbox {
     /// for word of one.
     pub fn oom_notifier(&self) -> Arc<CrioOomNotifier> {
         self.oom_notifier.clone()
+    }
+
+    /// Starts the OOM event watcher and the agent health check, once the agent is up.
+    fn start_watchers(&self, id: &str) {
+        let agent = self.agent.clone();
+        let sender = self.msg_sender.clone();
+        let cancel_token = self.cancel_token.clone();
+        let oom_notifier = self.oom_notifier.clone();
+
+        info!(sl!(), "oom watcher start");
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        // Sandbox or VM is shutting down, gracefully exit watcher
+                        info!(sl!(), "oom watcher cancelled, sandbox is stopping");
+                        break;
+                    }
+                    res = agent.get_oom_event(agent::Empty::new()) => {
+                        match res.context("get oom event") {
+                            Ok(resp) => {
+                                let cid = &resp.container_id;
+                                warn!(sl!(), "send oom event for container {}", &cid);
+                                // CRI-O reads a file rather than the event below.
+                                oom_notifier.notify(cid).await;
+                                let event = TaskOOM {
+                                    container_id: cid.to_string(),
+                                    ..Default::default()
+                                };
+                                let msg = Message::new(Action::Event(Arc::new(event)));
+                                let lock_sender = sender.lock().await;
+                                if let Err(err) = lock_sender.send(msg).await.context("send event") {
+                                    error!(
+                                        sl!(),
+                                        "failed to send oom event for {} error {:?}", cid, err
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                // Handle errors by type
+                                if is_normal_oom_shutdown_error(&err) {
+                                    info!(sl!(), "oom watcher exit on sandbox shutdown: {:?}", err);
+                                    break;
+                                } else {
+                                    warn!(sl!(), "failed to get oom event error {:?}", err);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let sandbox = self.clone();
+        self.monitor
+            .start(id, self.agent.clone(), move || async move {
+                // Report the failure now: the stop waits for the VMM to exit,
+                // which a VMM stuck in uninterruptible sleep can hold back.
+                sandbox
+                    .record_stop(UNKNOWN_EXIT_STATUS as u32, SystemTime::now(), false)
+                    .await;
+                if let Err(e) = sandbox.stop().await {
+                    error!(sl!(), "failed to stop sandbox: {:?}", e);
+                }
+                sandbox.vmm_exit_confirmed.is_cancelled()
+            });
+    }
+
+    /// Receives the VM once all containers exist, then connects the migrated agent and sets up
+    /// this pod's network in the guest. The agent already has a sandbox (CreateSandbox would
+    /// re-mount its storages) and running containers.
+    async fn complete_receive(&self) -> Result<()> {
+        let recv = self
+            .migration
+            .receive
+            .as_ref()
+            .ok_or_else(|| anyhow!("not in migration receive mode"))?;
+        self.hypervisor
+            .receive_migration(&recv.url, &recv.source_sandbox)
+            .await
+            .context("receive migration")?;
+        let address = self
+            .hypervisor
+            .get_agent_socket()
+            .await
+            .context("get agent socket")?;
+        self.agent
+            .start(&address)
+            .await
+            .context(format!("connect to address {:?}", address))?;
+        // Let agent requests through (held since the sandbox started) before using the agent.
+        recv.finish(Ok(()));
+        self.resource_manager
+            .setup_after_start_vm()
+            .await
+            .context("set up the network after receiving the VM")?;
+        self.store_guest_details()
+            .await
+            .context("failed to store guest details")?;
+        self.start_watchers(&self.sid);
+        self.save().await.context("save state")?;
+        info!(sl!(), "migration received; agent and network ready");
+        Ok(())
+    }
+
+    /// Shares the sandbox's live-migration state (also given to its agent and containers).
+    pub fn with_migration(mut self, migration: Arc<Migration>) -> Self {
+        self.migration = migration;
+        self
     }
 
     pub fn get_agent(&self) -> Arc<dyn Agent> {
@@ -572,6 +690,12 @@ impl VirtSandbox {
     }
 
     async fn finish_vm_exit(&self, result: Result<i32>) {
+        // A VM that left by live migration keeps running on the destination: report the exit
+        // only when the pod is torn down, so kubelet keeps seeing the containers running here.
+        if self.migration.send.active() {
+            info!(sl!(), "VMM exited after a live migration; holding the exit until teardown");
+            self.migration.send.wait_teardown().await;
+        }
         match result {
             Ok(exit_code) => {
                 self.record_stop(exit_code as u32, SystemTime::now(), true)
@@ -1646,6 +1770,16 @@ impl Sandbox for VirtSandbox {
             self.save_after(set_up).await?;
         }
 
+        // Live-migration receive: there's no guest (and so no agent) until the VM arrives, once
+        // every container has been created (see container_created).
+        if self.migration.receive.is_some() {
+            info!(sl!(), "migration receive mode: VM will be received after containers are created");
+            inner.state = SandboxState::Running;
+            inner.created_at = Some(std::time::SystemTime::now());
+            self.save().await.context("save state")?;
+            return Ok(());
+        }
+
         // connect agent
         // set agent socket
         let address = self
@@ -1702,69 +1836,7 @@ impl Sandbox for VirtSandbox {
             .await
             .context("failed to store guest details")?;
 
-        let agent = self.agent.clone();
-        let sender = self.msg_sender.clone();
-        let cancel_token = self.cancel_token.clone();
-        let oom_notifier = self.oom_notifier.clone();
-
-        info!(sl!(), "oom watcher start");
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = cancel_token.cancelled() => {
-                        // Sandbox or VM is shutting down, gracefully exit watcher
-                        info!(sl!(), "oom watcher cancelled, sandbox is stopping");
-                        break;
-                    }
-                    res = agent.get_oom_event(agent::Empty::new()) => {
-                        match res.context("get oom event") {
-                            Ok(resp) => {
-                                let cid = &resp.container_id;
-                                warn!(sl!(), "send oom event for container {}", &cid);
-                                // CRI-O reads a file rather than the event below.
-                                oom_notifier.notify(cid).await;
-                                let event = TaskOOM {
-                                    container_id: cid.to_string(),
-                                    ..Default::default()
-                                };
-                                let msg = Message::new(Action::Event(Arc::new(event)));
-                                let lock_sender = sender.lock().await;
-                                if let Err(err) = lock_sender.send(msg).await.context("send event") {
-                                    error!(
-                                        sl!(),
-                                        "failed to send oom event for {} error {:?}", cid, err
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                // Handle errors by type
-                                if is_normal_oom_shutdown_error(&err) {
-                                    info!(sl!(), "oom watcher exit on sandbox shutdown: {:?}", err);
-                                    break;
-                                } else {
-                                    warn!(sl!(), "failed to get oom event error {:?}", err);
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        let sandbox = self.clone();
-        self.monitor
-            .start(id, self.agent.clone(), move || async move {
-                // Report the failure now: the stop waits for the VMM to exit,
-                // which a VMM stuck in uninterruptible sleep can hold back.
-                sandbox
-                    .record_stop(UNKNOWN_EXIT_STATUS as u32, SystemTime::now(), false)
-                    .await;
-                if let Err(e) = sandbox.stop().await {
-                    error!(sl!(), "failed to stop sandbox: {:?}", e);
-                }
-                sandbox.vmm_exit_confirmed.is_cancelled()
-            });
+        self.start_watchers(id);
         self.save().await.context("save state")?;
 
         Ok(())
@@ -1895,6 +1967,12 @@ impl Sandbox for VirtSandbox {
     }
 
     async fn stop(&self) -> Result<()> {
+        // A placeholder stopped before receiving: release agent requests waiting for the VM.
+        if let Some(recv) = &self.migration.receive {
+            recv.abandon();
+        }
+        // A source whose VM migrated away: release container waits held since the migration.
+        self.migration.send.begin_teardown();
         // Both teardown paths reach this, and the loser would ask an already
         // reaped hypervisor to stop.
         let _stopping = self.stopping.lock().await;
@@ -2370,6 +2448,45 @@ impl Sandbox for VirtSandbox {
         self.hypervisor.get_hypervisor_metrics().await
     }
 
+    async fn container_created(&self) -> Result<()> {
+        let Some(recv) = &self.migration.receive else {
+            return Ok(());
+        };
+        if recv.received() || !recv.all_created() {
+            return Ok(());
+        }
+        let result = self.complete_receive().await;
+        recv.finish(result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
+        result
+    }
+
+    async fn migrate_out(&self, dest: &str) -> Result<()> {
+        let send = &self.migration.send;
+        send.begin()?;
+        info!(sl!(), "sending migration"; "dest" => dest);
+        if let Err(err) = self
+            .hypervisor
+            .send_migration(dest, MIGRATE_OUT_TIMEOUT)
+            .await
+        {
+            warn!(sl!(), "migration failed; VM stays here: {err:#}");
+            let restarted = self
+                .resource_manager
+                .restart_share_fs_daemon(VIRTIOFSD_EXIT_WAIT)
+                .await;
+            send.failed();
+            if let Err(rerr) = restarted {
+                // Without a backend the guest hangs on its filesystem: stop it.
+                error!(sl!(), "restarting virtiofsd after a failed migration: {rerr:#}; stopping the VM");
+                let _ = self.hypervisor.stop_vm().await;
+            }
+            return Err(err);
+        }
+        send.succeeded();
+        info!(sl!(), "migration sent; VM now runs on the destination");
+        Ok(())
+    }
+
     async fn set_policy(&self, policy: &str) -> Result<()> {
         if policy.is_empty() {
             debug!(sl!(), "sb: set_policy skipped without policy");
@@ -2547,6 +2664,7 @@ impl Persist for VirtSandbox {
             created_netns: sandbox_state.created_netns,
             saving_state: Arc::new(Mutex::new(())),
             restored_keep_abnormal: sandbox_state.keep_abnormal,
+            migration: Arc::new(Migration::default()),
         })
     }
 }

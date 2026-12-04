@@ -32,6 +32,7 @@ use std::{collections::HashMap, fmt::Debug, path::PathBuf, sync::Arc};
 use agent::Storage;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
+use std::time::Duration;
 use kata_types::{config::hypervisor::SharedFsInfo, prefix_with_rootless_dir};
 use oci_spec::runtime as oci;
 use tokio::sync::RwLock;
@@ -89,6 +90,15 @@ pub trait ShareFs: Send + Sync {
     /// Called during sandbox cleanup before cleaning up mounts.
     /// Default implementation does nothing for inline modes that don't manage external daemons.
     async fn stop(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Experimental live migration: after a failed send, start a new daemon if the old one
+    /// exited (the VMM disconnects vhost-user backends at the snapshot, and virtiofsd exits). The
+    /// resumed VMM reconnects to the same socket and restores the backend state it saved
+    /// (cloud-hypervisor#9522). Waits up to `exit_wait` for the exit: a send that failed before
+    /// the snapshot leaves the daemon running, with nothing to do.
+    async fn restart_daemon(&self, _h: &dyn Hypervisor, _exit_wait: Duration) -> Result<()> {
         Ok(())
     }
 }

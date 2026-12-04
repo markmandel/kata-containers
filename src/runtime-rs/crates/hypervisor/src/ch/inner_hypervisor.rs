@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::inner::CloudHypervisorInner;
+use super::inner_migration::migration_net_id;
 use crate::ch::utils::get_api_socket_path;
 use crate::ch::utils::get_vsock_path;
 use crate::kernel_param::KernelParams;
@@ -222,7 +223,10 @@ impl CloudHypervisorInner {
         }
 
         if let Some(network_devices) = network_devices {
-            for net in network_devices {
+            for (i, mut net) in network_devices.into_iter().enumerate() {
+                // Deterministic IDs (rather than CH's generated ones), so a live-migration
+                // destination can name the source's NICs when it supplies its own taps for them.
+                net.id = Some(migration_net_id(i));
                 let vm_fds = net.fds.clone().unwrap_or_default();
                 let response =
                     cloud_hypervisor_vm_netdev_add_with_fds(&self.api_socket, net, vm_fds.clone())
@@ -503,6 +507,8 @@ impl CloudHypervisorInner {
         cmd.env("RUST_BACKTRACE", "full");
 
         cmd.args(["--api-socket", &api_socket_path]);
+        // CH's event log tells a live-migration sender whether the migration finished or failed.
+        cmd.args(["--event-monitor", &format!("path={}", self.events_path())]);
 
         if let Some(extra_args) = &self.extra_args {
             cmd.args(extra_args);
@@ -719,6 +725,13 @@ impl CloudHypervisorInner {
 
         self.state = VmmState::VmmServerReady;
 
+        // Live-migration receive: leave CH without a VM; receive_migration fills it in.
+        if self.migration_receive {
+            self.prepare_receive().await?;
+            self.state = VmmState::VmRunning;
+            return Ok(());
+        }
+
         if self.config.vm_template.boot_from_template && self.should_restore_from_template() {
             self.prepare_restore_files()?;
             self.restore_vm().await?;
@@ -836,6 +849,11 @@ impl CloudHypervisorInner {
             return Err(anyhow!("resize to 0 vcpus requested"));
         }
 
+        // A received VM keeps the source's size (and doesn't exist yet while waiting).
+        if self.migration_receive {
+            return Ok((old_vcpus, old_vcpus));
+        }
+
         if new_vcpus > self.config.cpu_info.default_maxvcpus {
             warn!(
                 sl!(),
@@ -928,6 +946,10 @@ impl CloudHypervisorInner {
     }
 
     pub(crate) async fn resize_memory(&self, new_mem_mb: u32) -> Result<(u32, MemoryConfig)> {
+        // A received VM keeps the source's size (and doesn't exist yet while waiting).
+        if self.migration_receive {
+            return Ok((new_mem_mb, MemoryConfig::default()));
+        }
         let vminfo = cloud_hypervisor_vm_info(&self.api_socket)
             .await
             .context("get vminfo")?;

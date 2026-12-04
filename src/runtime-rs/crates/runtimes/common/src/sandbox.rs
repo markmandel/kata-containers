@@ -82,6 +82,18 @@ pub trait Sandbox: Send + Sync {
 
     // set agent policy
     async fn set_policy(&self, policy: &str) -> Result<()>;
+
+    /// Experimental live migration: called after each container is created. A sandbox waiting to
+    /// receive a migration receives its VM once all its containers exist.
+    async fn container_created(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Experimental live migration: send this sandbox's VM to `dest` (host:port of a receiving
+    /// sandbox) and return once it has arrived there. On failure the VM keeps running here.
+    async fn migrate_out(&self, _dest: &str) -> Result<()> {
+        Err(anyhow::anyhow!("live migration is not supported"))
+    }
 }
 
 #[cfg(test)]

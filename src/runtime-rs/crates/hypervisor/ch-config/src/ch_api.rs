@@ -206,3 +206,31 @@ pub async fn cloud_hypervisor_vm_resize(
     let body = serde_json::to_string(&vmresize)?;
     api_command(api_socket, "PUT", "vm.resize", Some(body), None).await
 }
+
+/// Experimental live migration: receives a VM into this (launched, not booted) VMM. `body` is the
+/// vm.receive-migration JSON, and `fds` the external FDs it announces (e.g. this pod's taps).
+/// Returns once the VM has been received.
+pub async fn cloud_hypervisor_vm_receive_migration(
+    api_socket: &ApiSocket,
+    body: String,
+    fds: Vec<RawFd>,
+) -> Result<Option<String>> {
+    api_command(
+        api_socket,
+        "PUT",
+        "vm.receive-migration",
+        Some(body),
+        Some(fds),
+    )
+    .await
+}
+
+/// Experimental live migration: starts sending the VM to `destination_url`. The outcome is
+/// reported through the event monitor (migration-finished/-failed/-cancelled).
+pub async fn cloud_hypervisor_vm_send_migration(
+    api_socket: &ApiSocket,
+    destination_url: &str,
+) -> Result<Option<String>> {
+    let body = serde_json::json!({ "destination_url": destination_url }).to_string();
+    api_command(api_socket, "PUT", "vm.send-migration", Some(body), None).await
+}

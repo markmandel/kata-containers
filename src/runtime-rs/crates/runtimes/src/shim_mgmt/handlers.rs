@@ -48,8 +48,38 @@ pub(crate) async fn handler_mux(
         }
         (&Method::GET, METRICS_URL) => metrics_url_handler(sandbox, req).await,
         (&Method::PUT, AGENT_POLICY_URL) => set_agent_policy_handler(sandbox, req).await,
+        (&Method::POST, MIGRATE_URL) => migrate_handler(sandbox, req).await,
         _ => Ok(not_found(req).await),
     }
+}
+
+/// Experimental live migration: POST /migrate?dest=<host:port> sends the sandbox's VM to a
+/// receiving placeholder pod and returns once it has arrived (200) or failed (500; the VM keeps
+/// running here).
+const MIGRATE_URL: &str = "/migrate";
+
+async fn migrate_handler(
+    sandbox: Arc<dyn Sandbox>,
+    req: Request<Incoming>,
+) -> Result<Response<Full<Bytes>>> {
+    let url = Url::parse(&format!("http://localhost{}", req.uri()))?;
+    let Some(dest) = url
+        .query_pairs()
+        .find(|(k, _)| k == "dest")
+        .map(|(_, v)| v.to_string())
+    else {
+        return Ok(Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(Full::new(Bytes::from("dest=<host:port> is required")))?);
+    };
+    // Spawned: a disconnecting client mustn't cancel a migration in flight.
+    let result = tokio::spawn(async move { sandbox.migrate_out(&dest).await }).await?;
+    Ok(match result {
+        Ok(()) => Response::new(Full::new(Bytes::from("migrated\n"))),
+        Err(e) => Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Full::new(Bytes::from(format!("{e:#}"))))?,
+    })
 }
 
 // url not found
